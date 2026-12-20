@@ -16,6 +16,7 @@ from collections import deque
 import numpy as np
 
 from . import SAMPLE_RATE
+from .config import note_label
 from .dispatcher import Dispatcher
 from .mixer import Mixer
 from .monitor import Monitor
@@ -241,7 +242,11 @@ class Engine:
 
     def _on_midi(self, msg) -> None:
         # El reloj MIDI llega ~48 veces por segundo: lo omitimos del monitor.
-        if msg.type not in ("clock", "active_sensing"):
+        if msg.type in ("note_on", "note_off"):
+            # Con el nombre de la nota se ve al instante si una tecla negra manda
+            # la nota de una blanca (p. ej. el modo de escala de Felucca).
+            self.midi_log.append(f"{msg.type:<8} nota {msg.note:>3} → {note_label(msg.note):<4} vel {msg.velocity}")
+        elif msg.type not in ("clock", "active_sensing"):
             self.midi_log.append(str(msg))
         if msg.type in ("note_on", "note_off"):
             self.dispatcher.handle(msg.type, msg.note, msg.velocity)

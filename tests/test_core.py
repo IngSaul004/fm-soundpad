@@ -230,3 +230,14 @@ def test_engine_sends_same_mix_to_obs_and_headphones():
     e.monitor._callback(to_phones, BLOCK, None, None)
     assert np.allclose(to_obs, 0.2)
     assert np.allclose(to_phones, to_obs * 0.5)  # misma mezcla, con su propio volumen
+
+
+def test_monitor_shows_note_names():
+    import copy
+    from types import SimpleNamespace
+    from fmsoundpad.config import DEFAULT_CONFIG
+    from fmsoundpad.engine import Engine
+
+    e = Engine(copy.deepcopy(DEFAULT_CONFIG))
+    e._on_midi(SimpleNamespace(type="note_on", note=49, velocity=90))
+    assert "49" in e.midi_log[-1] and "C#3" in e.midi_log[-1]

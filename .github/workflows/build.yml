@@ -10,6 +10,7 @@ name: Compilar y publicar
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md"]  # cambios solo de documentación no publican versión nueva
   pull_request:
   workflow_dispatch:
 

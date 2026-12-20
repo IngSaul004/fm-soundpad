@@ -53,6 +53,8 @@ Tu configuración se guarda en `%APPDATA%\fm-soundpad\config.json`.
 - Corre **`diagnostico.bat`**: muestra tus dispositivos y **todo** lo que manda el FM-1.
 - «Audio detenido»: en Ajustes prueba otro micrófono o cambia «Sistema de audio».
 - Se oyen cortes: sube el «Tamaño de bloque» a 1024.
+- **Aprieto una tecla negra y suena la blanca de al lado** (firmware Felucca): el modo de escala está en SNAP. En el FM-1 ve a la página **SCL** y pon **QNT** en **OFF** (teclado cromático normal).
+- ¿El problema es del teclado o de la app? Abre Ajustes → **Monitor MIDI** y toca la tecla: si la nota que aparece ya está mal, es el teclado; si es correcta pero suena otra cosa, es la app.
 
 ---
 
