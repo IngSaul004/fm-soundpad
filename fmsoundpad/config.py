@@ -48,13 +48,15 @@ PRESET_ICONS = {
 }
 
 DEFAULT_CONFIG: dict = {
-    "midi_port": "FM-1",  # basta con una parte del nombre
+    "midi_port": "",  # vacío = detectar solo (FM-1, Felucca, M-VAVE...)
     "audio": {
         "host_api": "MME",  # MME = el más compatible. Luego prueba "Windows WASAPI" (menos latencia)
         "input": "",  # vacío = micrófono predeterminado de Windows
         "output": "CABLE Input",  # VB-CABLE: OBS lo escucha como "CABLE Output"
         "blocksize": 512,
     },
+    # Escucharte en vivo (voz con efectos + sonidos) en audífonos.
+    "monitor": {"enabled": False, "device": "", "volume": 0.8},
     "soundpad_volume": 0.8,
     "voice_volume": 1.0,
     "start_minimized": False,
