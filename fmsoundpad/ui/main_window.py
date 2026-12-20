@@ -1,0 +1,663 @@
+"""Ventana principal: barra lateral + 3 páginas (Soundpad, Voz, Ajustes) + bandeja del sistema."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSlider, QStackedWidget,
+    QSystemTrayIcon, QVBoxLayout, QWidget,
+)
+
+from .. import config as cfgmod
+from ..config import PRESET_ICONS, note_label
+from ..dispatcher import describe
+from . import style
+from .flow_layout import FlowLayout
+from .widgets import (
+    AddCard, LearnDialog, LevelMeter, PadCard, PadEditDialog, PresetCard, flash,
+)
+
+CONTROLS = [
+    ({"action": "mute"}, "🔇", "Silenciar micrófono"),
+    ({"action": "voice_off"}, "✨", "Efectos on / off"),
+    ({"action": "pitch", "step": 1}, "⬆️", "Subir tono (+1)"),
+    ({"action": "pitch", "step": -1}, "⬇️", "Bajar tono (−1)"),
+    ({"action": "stop_all"}, "⏹️", "Detener todos los sonidos"),
+]
+
+
+def make_icon() -> QIcon:
+    """Dibujamos el ícono con código: así no dependemos de un archivo de imagen."""
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor(style.ACCENT))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(4, 4, 56, 56, 14, 14)
+    p.setPen(QColor("white"))
+    f = QFont("Segoe UI", 20, QFont.Bold)
+    p.setFont(f)
+    p.drawText(pm.rect(), Qt.AlignCenter, "FM")
+    p.end()
+    return QIcon(pm)
+
+
+def page_header(title: str, subtitle: str) -> QWidget:
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 8)
+    lay.setSpacing(2)
+    t = QLabel(title)
+    t.setObjectName("pageTitle")
+    s = QLabel(subtitle)
+    s.setObjectName("pageSub")
+    s.setWordWrap(True)
+    lay.addWidget(t)
+    lay.addWidget(s)
+    return w
+
+
+def scroll(inner: QWidget) -> QScrollArea:
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.setWidget(inner)
+    return sa
+
+
+def find_key(keys: dict, match: dict) -> int | None:
+    """Busca qué tecla tiene asignada exactamente esta acción."""
+    for k, b in keys.items():
+        if all(b.get(field) == value for field, value in match.items()):
+            return int(k)
+    return None
+
+
+# ======================================================================= Soundpad
+class SoundpadPage(QWidget):
+    def __init__(self, win: "MainWindow"):
+        super().__init__()
+        self.win = win
+        self.cards: dict[int, PadCard] = {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(32, 28, 32, 20)
+        head = QHBoxLayout()
+        head.addWidget(page_header(
+            "Soundpad", "Toca una tecla del FM-1 para lanzar su sonido. Clic en una tarjeta para probarla."
+        ), 1)
+        stop = QPushButton("⏹  Detener todo")
+        stop.clicked.connect(lambda: win.engine.mixer.stop_all())
+        head.addWidget(stop, 0, Qt.AlignTop)
+        lay.addLayout(head)
+
+        inner = QWidget()
+        self.flow = FlowLayout(inner)
+        lay.addWidget(scroll(inner), 1)
+        self.refresh()
+
+    def refresh(self):
+        self.flow.clear()
+        self.cards = {}
+        keys = self.win.cfg["keys"]
+        pads = sorted((int(k), b) for k, b in keys.items() if b.get("action") == "sound")
+        for note, b in pads:
+            card = PadCard(note, b)
+            card.clicked.connect(lambda n=note: self.win.preview(n))
+            card.rightClicked.connect(lambda pos, n=note: self._menu(n, pos))
+            self.flow.addWidget(card)
+            self.cards[note] = card
+        add = AddCard()
+        add.clicked.connect(self._new_pad)
+        self.flow.addWidget(add)
+
+    def _new_pad(self):
+        d = LearnDialog(self.win.engine, "Nuevo pad", self)
+        if not d.exec() or d.note is None:
+            return
+        self._edit(d.note, None)
+
+    def _edit(self, note: int, binding: dict | None):
+        d = PadEditDialog(self.win.engine, note, binding, self)
+        if d.exec():
+            if binding and d.note != note:
+                self.win.cfg["keys"].pop(str(note), None)
+            if self.win.confirm_overwrite(d.note, ignore=note if binding else None):
+                self.win.cfg["keys"][str(d.note)] = d.result_binding
+                self.win.save_and_refresh()
+
+    def _menu(self, note: int, pos):
+        m = QMenu(self)
+        m.addAction("▶  Probar", lambda: self.win.preview(note))
+        m.addAction("✏️  Editar", lambda: self._edit(note, self.win.cfg["keys"][str(note)]))
+        m.addSeparator()
+        m.addAction("🗑️  Borrar", lambda: self._delete(note))
+        m.exec(pos)
+
+    def _delete(self, note: int):
+        self.win.cfg["keys"].pop(str(note), None)
+        self.win.save_and_refresh()
+
+    def on_key(self, note: int):
+        if note in self.cards:
+            flash(self.cards[note])
+
+
+# =========================================================================== Voz
+class VoicePage(QWidget):
+    def __init__(self, win: "MainWindow"):
+        super().__init__()
+        self.win = win
+        self.preset_cards: dict[str, PresetCard] = {}
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(32, 28, 32, 20)
+        outer.addWidget(page_header(
+            "Voz", "Tu micrófono pasa por aquí antes de llegar a OBS. Elige un efecto o asígnalo a una tecla."
+        ))
+
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(14)
+
+        # --- panel de control rápido
+        panel = QFrame()
+        panel.setObjectName("panel")
+        pl = QHBoxLayout(panel)
+        pl.setContentsMargins(18, 14, 18, 14)
+        pl.setSpacing(16)
+        meter_box = QVBoxLayout()
+        lbl = QLabel("Micrófono")
+        lbl.setObjectName("muted")
+        meter_box.addWidget(lbl)
+        self.meter = LevelMeter()
+        self.meter.setMinimumWidth(220)
+        meter_box.addWidget(self.meter)
+        pl.addLayout(meter_box, 1)
+        self.pitch_lbl = QLabel("Tono: —")
+        self.pitch_lbl.setMinimumWidth(90)
+        pl.addWidget(self.pitch_lbl)
+        down = QPushButton("−")
+        down.setToolTip("Bajar tono")
+        down.clicked.connect(lambda: self._pitch(-1))
+        up = QPushButton("+")
+        up.setToolTip("Subir tono")
+        up.clicked.connect(lambda: self._pitch(1))
+        pl.addWidget(down)
+        pl.addWidget(up)
+        self.fx_btn = QPushButton("✨ Efectos activos")
+        self.fx_btn.setCheckable(True)
+        self.fx_btn.clicked.connect(self._toggle_fx)
+        pl.addWidget(self.fx_btn)
+        self.mute_btn = QPushButton("🔇 Silenciar")
+        self.mute_btn.setObjectName("danger")
+        self.mute_btn.setCheckable(True)
+        self.mute_btn.clicked.connect(self._toggle_mute)
+        pl.addWidget(self.mute_btn)
+        lay.addWidget(panel)
+
+        sec = QLabel("EFECTOS")
+        sec.setObjectName("section")
+        lay.addWidget(sec)
+        presets_box = QWidget()
+        self.presets_flow = FlowLayout(presets_box)
+        lay.addWidget(presets_box)
+
+        sec2 = QLabel("TECLAS DE CONTROL")
+        sec2.setObjectName("section")
+        lay.addWidget(sec2)
+        self.controls_box = QVBoxLayout()
+        self.controls_box.setSpacing(8)
+        lay.addLayout(self.controls_box)
+        lay.addStretch()
+        outer.addWidget(scroll(content), 1)
+        self.refresh()
+
+    def refresh(self):
+        keys = self.win.cfg["keys"]
+        self.presets_flow.clear()
+        self.preset_cards = {}
+        for name in self.win.engine.voice.preset_names:
+            key = find_key(keys, {"action": "voice", "preset": name})
+            card = PresetCard(name, PRESET_ICONS.get(name, "🎛️"), key)
+            card.clicked.connect(lambda n=name: self.win.engine.voice.set_preset(n))
+            card.assignClicked.connect(
+                lambda n=name: self.win.assign_key({"action": "voice", "preset": n}, f"Efecto «{n}»")
+            )
+            self.presets_flow.addWidget(card)
+            self.preset_cards[name] = card
+
+        while self.controls_box.count():
+            item = self.controls_box.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for match, icon, label in CONTROLS:
+            row = QFrame()
+            row.setObjectName("panel")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(16, 8, 12, 8)
+            rl.addWidget(QLabel(f"{icon}  {label}"), 1)
+            key = find_key(keys, match)
+            btn = QPushButton(f"🎹 {note_label(key)}" if key is not None else "Asignar tecla")
+            btn.setObjectName("small")
+            btn.clicked.connect(lambda _=False, m=match, l=label: self.win.assign_key(dict(m), l))
+            rl.addWidget(btn)
+            if key is not None:
+                rm = QPushButton("Quitar")
+                rm.setObjectName("small")
+                rm.clicked.connect(lambda _=False, k=key: self.win.remove_key(k))
+                rl.addWidget(rm)
+            self.controls_box.addWidget(row)
+
+    def _pitch(self, step):
+        self.win.engine.voice.pitch_step(step)
+
+    def _toggle_fx(self):
+        self.win.engine.voice.toggle_enabled()
+
+    def _toggle_mute(self):
+        self.win.engine.voice.toggle_mute()
+
+    def tick(self):
+        v = self.win.engine.voice
+        self.meter.set_level(self.win.engine.mic_level)
+        for name, card in self.preset_cards.items():
+            card.set_active(name == v.current and v.enabled)
+        p = v.current_pitch()
+        self.pitch_lbl.setText(f"Tono: {p:+g}" if p is not None else "Tono: —")
+        self.fx_btn.setChecked(v.enabled)
+        self.fx_btn.setText("✨ Efectos activos" if v.enabled else "✨ Voz limpia")
+        self.mute_btn.setChecked(v.muted)
+        self.mute_btn.setText("🔇 Silenciado" if v.muted else "🔇 Silenciar")
+
+
+# ======================================================================= Ajustes
+class SettingsPage(QWidget):
+    def __init__(self, win: "MainWindow"):
+        super().__init__()
+        self.win = win
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(32, 28, 32, 20)
+        outer.addWidget(page_header("Ajustes", "Dispositivos de audio y conexión con el FM-1."))
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        self.api = QComboBox()
+        self.inp = QComboBox()
+        self.out = QComboBox()
+        self.block = QComboBox()
+        for b in (256, 512, 1024):
+            self.block.addItem(f"{b} muestras (~{b / 48:.0f} ms)", b)
+        self.midi = QLineEdit()
+        self.api.currentTextChanged.connect(self._fill_devices)
+
+        def field(label, widget, hint=None):
+            lay.addWidget(_lbl(label, "section"))
+            lay.addWidget(widget)
+            if hint:
+                lay.addWidget(_lbl(hint, "hint"))
+
+        field("FM-1 (NOMBRE DEL PUERTO MIDI)", self.midi,
+              "Basta con una parte del nombre. Puertos detectados: …")
+        self.midi_hint = lay.itemAt(lay.count() - 1).widget()
+        field("SISTEMA DE AUDIO", self.api,
+              "MME funciona en todas las PC. 'Windows WASAPI' tiene menos retraso (pruébalo cuando todo funcione).")
+        field("MICRÓFONO", self.inp)
+        field("SALIDA HACIA OBS", self.out,
+              "Elige «CABLE Input» (VB-CABLE). En OBS agrega una «Captura de entrada de audio» con «CABLE Output».")
+        field("TAMAÑO DE BLOQUE", self.block,
+              "Más chico = menos retraso, pero más carga. Si oyes cortes, súbelo.")
+
+        lay.addWidget(_lbl("VOLÚMENES", "section"))
+        self.vol_voice = self._slider(lay, "Voz", self.win.cfg["voice_volume"])
+        self.vol_pad = self._slider(lay, "Soundpad", self.win.cfg["soundpad_volume"])
+
+        lay.addWidget(_lbl("APLICACIÓN", "section"))
+        self.start_min = QCheckBox("Iniciar minimizada en la bandeja")
+        self.start_min.setChecked(self.win.cfg.get("start_minimized", False))
+        lay.addWidget(self.start_min)
+
+        row = QHBoxLayout()
+        apply = QPushButton("Guardar y reiniciar audio")
+        apply.setObjectName("primary")
+        apply.clicked.connect(self.apply)
+        row.addWidget(apply)
+        folder = QPushButton("Abrir carpeta de configuración")
+        folder.clicked.connect(self._open_folder)
+        row.addWidget(folder)
+        row.addStretch()
+        lay.addSpacing(10)
+        lay.addLayout(row)
+        self.status = _lbl("", "hint")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        lay.addStretch()
+        outer.addWidget(scroll(content), 1)
+        self.load()
+
+    def _slider(self, lay, label, value):
+        row = QHBoxLayout()
+        row.addWidget(QLabel(label))
+        s = QSlider(Qt.Horizontal)
+        s.setRange(0, 150)
+        s.setValue(int(value * 100))
+        pct = QLabel(f"{s.value()}%")
+        pct.setMinimumWidth(44)
+        s.valueChanged.connect(lambda v: pct.setText(f"{v}%"))
+        # Los volúmenes se aplican en vivo, sin reiniciar el audio.
+        key = "voice_volume" if label == "Voz" else "soundpad_volume"
+        s.valueChanged.connect(lambda v, k=key: self.win.cfg.__setitem__(k, v / 100))
+        s.sliderReleased.connect(lambda: cfgmod.save(self.win.cfg))
+        row.addWidget(s, 1)
+        row.addWidget(pct)
+        lay.addLayout(row)
+        return s
+
+    def load(self):
+        a = self.win.cfg["audio"]
+        self.midi.setText(self.win.cfg["midi_port"])
+        self.block.setCurrentIndex(max(0, self.block.findData(a.get("blocksize", 512))))
+        from .. import engine as eng
+        try:
+            apis = eng.list_host_apis()
+        except Exception as e:
+            apis = []
+            self.status.setText(f"No se detectan dispositivos de audio: {e}")
+        self.api.blockSignals(True)
+        self.api.clear()
+        self.api.addItems(apis)
+        self.api.setCurrentText(a["host_api"])
+        self.api.blockSignals(False)
+        self._fill_devices()
+        try:
+            ports = eng.list_midi_inputs()
+            self.midi_hint.setText(
+                "Basta con una parte del nombre. Puertos detectados: " + (", ".join(ports) or "ninguno")
+            )
+        except Exception:
+            pass
+
+    def _fill_devices(self):
+        from .. import engine as eng
+        a = self.win.cfg["audio"]
+        api = self.api.currentText()
+        for combo, kind, current in ((self.inp, "input", a["input"]), (self.out, "output", a["output"])):
+            combo.clear()
+            combo.addItem("Predeterminado de Windows", "")
+            try:
+                for name in eng.list_audio_devices(kind, api):
+                    combo.addItem(name, name)
+            except Exception:
+                pass
+            idx = next((i for i in range(combo.count()) if current and current.lower() in combo.itemText(i).lower()), 0)
+            combo.setCurrentIndex(idx)
+
+    def apply(self):
+        c = self.win.cfg
+        c["midi_port"] = self.midi.text().strip() or "FM-1"
+        c["audio"].update(
+            host_api=self.api.currentText() or c["audio"]["host_api"],
+            input=self.inp.currentData() or "",
+            output=self.out.currentData() or "",
+            blocksize=self.block.currentData(),
+        )
+        c["start_minimized"] = self.start_min.isChecked()
+        cfgmod.save(c)
+        ok = self.win.start_audio()
+        self.status.setText("✅ Audio funcionando." if ok else f"❌ {self.win.engine.audio_error}")
+
+    def _open_folder(self):
+        path = str(cfgmod.config_dir())
+        os.makedirs(path, exist_ok=True)
+        if sys.platform == "win32":
+            os.startfile(path)  # noqa: S606 (abre el Explorador)
+        else:
+            subprocess.Popen(["xdg-open", path])
+
+
+def _lbl(text, obj):
+    l = QLabel(text)
+    l.setObjectName(obj)
+    l.setWordWrap(True)
+    return l
+
+
+# ================================================================ Ventana main
+class MainWindow(QMainWindow):
+    keyPressed = Signal(int)  # puente: hilo MIDI -> hilo de la interfaz
+
+    def __init__(self, cfg: dict, engine):
+        super().__init__()
+        self.cfg = cfg
+        self.engine = engine
+        self._tray_hint_shown = False
+        self._quitting = False
+        self.setWindowTitle("FM Soundpad")
+        self.setWindowIcon(make_icon())
+        self.resize(1080, 700)
+        self.setMinimumSize(860, 560)
+
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        h = QHBoxLayout(root)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+
+        # --- barra lateral
+        side = QWidget()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(220)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(16, 22, 16, 18)
+        brand = QLabel("🎹 FM Soundpad")
+        brand.setObjectName("brand")
+        sl.addWidget(brand)
+        self.stack = QStackedWidget()
+        self.pages = [SoundpadPage(self), VoicePage(self), SettingsPage(self)]
+        group = QButtonGroup(self)
+        for i, (text, page) in enumerate(zip(["🔊  Soundpad", "🎙️  Voz", "⚙️  Ajustes"], self.pages)):
+            b = QPushButton(text)
+            b.setObjectName("nav")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, i=i: self.stack.setCurrentIndex(i))
+            group.addButton(b)
+            sl.addWidget(b)
+            self.stack.addWidget(page)
+            if i == 0:
+                b.setChecked(True)
+        self.nav_buttons = group.buttons()
+        sl.addStretch()
+        self.midi_status = QLabel()
+        self.audio_status = QLabel()
+        for l in (self.midi_status, self.audio_status):
+            l.setObjectName("hint")
+            sl.addWidget(l)
+        out_lbl = QLabel("Salida a OBS")
+        out_lbl.setObjectName("hint")
+        sl.addSpacing(6)
+        sl.addWidget(out_lbl)
+        self.out_meter = LevelMeter()
+        sl.addWidget(self.out_meter)
+        h.addWidget(side)
+
+        # --- contenido + banner de error
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        self.banner = QFrame()
+        self.banner.setObjectName("banner")
+        bl = QHBoxLayout(self.banner)
+        bl.setContentsMargins(14, 8, 10, 8)
+        self.banner_lbl = QLabel()
+        self.banner_lbl.setWordWrap(True)
+        bl.addWidget(self.banner_lbl, 1)
+        fix = QPushButton("Ir a Ajustes")
+        fix.setObjectName("small")
+        fix.clicked.connect(lambda: self.go(2))
+        bl.addWidget(fix)
+        self.banner.hide()
+        wrap = QWidget()
+        wl = QVBoxLayout(wrap)
+        wl.setContentsMargins(24, 14, 24, 0)
+        wl.addWidget(self.banner)
+        right.addWidget(wrap)
+        right.addWidget(self.stack, 1)
+        h.addLayout(right, 1)
+
+        # --- eventos del FM-1 llegan desde otro hilo -> señal Qt
+        engine.dispatcher.on_event = lambda note, b: self.keyPressed.emit(note)
+        self.keyPressed.connect(self.pages[0].on_key)
+
+        self._build_tray()
+
+        # --- timers: uno rápido para medidores, uno lento para reconectar el FM-1
+        self.fast = QTimer(self, interval=50, timeout=self._fast_tick)
+        self.fast.start()
+        self.slow = QTimer(self, interval=2000, timeout=self._slow_tick)
+        self.slow.start()
+        self._slow_tick()
+
+    # ------------------------------------------------------------ bandeja
+    def _build_tray(self):
+        self.tray = QSystemTrayIcon(make_icon(), self)
+        self.tray.setToolTip("FM Soundpad")
+        menu = QMenu()
+        menu.addAction("Abrir FM Soundpad", self.show_normal)
+        self.tray_mute = QAction("Silenciar micrófono", menu, checkable=True)
+        self.tray_mute.triggered.connect(lambda: self.engine.voice.toggle_mute())
+        menu.addAction(self.tray_mute)
+        menu.addAction("Detener sonidos", lambda: self.engine.mixer.stop_all())
+        menu.addSeparator()
+        menu.addAction("Salir", self.quit)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(
+            lambda r: self.show_normal() if r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None
+        )
+        self.tray.show()
+
+    def show_normal(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _to_tray(self):
+        self.hide()
+        if not self._tray_hint_shown:
+            self.tray.showMessage(
+                "FM Soundpad sigue funcionando",
+                "Tu FM-1 y los efectos de voz siguen activos. Abre la app desde el ícono junto al reloj.",
+                make_icon(),
+                4000,
+            )
+            self._tray_hint_shown = True
+
+    def closeEvent(self, e):
+        # Cerrar la ventana NO cierra la app: se va a la bandeja. "Salir" está en el menú.
+        if self._quitting:
+            e.accept()
+            return
+        e.ignore()
+        self._to_tray()
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.WindowStateChange and self.isMinimized():
+            QTimer.singleShot(0, self._to_tray)
+        super().changeEvent(e)
+
+    def quit(self):
+        self._quitting = True
+        self.engine.shutdown()
+        self.tray.hide()
+        from PySide6.QtWidgets import QApplication
+        QApplication.quit()
+
+    # ---------------------------------------------------------- acciones
+    def go(self, index: int):
+        self.stack.setCurrentIndex(index)
+        self.nav_buttons[index].setChecked(True)
+
+    def start_audio(self) -> bool:
+        try:
+            self.engine.start_audio()
+            return True
+        except Exception as e:
+            self.engine.audio_error = f"No pude iniciar el audio: {e}"
+            return False
+
+    def preview(self, note: int):
+        if not self.engine.audio_running:
+            self._show_banner("El audio está detenido. Revisa tus dispositivos en Ajustes.")
+            return
+        self.engine.dispatcher.handle("note_on", note, 127)
+
+    def confirm_overwrite(self, note: int, ignore: int | None = None) -> bool:
+        b = self.cfg["keys"].get(str(note))
+        if b is None or note == ignore:
+            return True
+        r = QMessageBox.question(
+            self, "Tecla ocupada",
+            f"La tecla {note_label(note)} ya hace: «{describe(b)}».\n¿Reemplazarla?",
+        )
+        return r == QMessageBox.Yes
+
+    def assign_key(self, binding: dict, label: str):
+        d = LearnDialog(self.engine, f"Asignar: {label}", self)
+        if not d.exec() or d.note is None:
+            return
+        if not self.confirm_overwrite(d.note):
+            return
+        # Cada acción de control vive en una sola tecla: quitamos la anterior.
+        old = find_key(self.cfg["keys"], binding)
+        if old is not None:
+            self.cfg["keys"].pop(str(old), None)
+        self.cfg["keys"][str(d.note)] = binding
+        self.save_and_refresh()
+
+    def remove_key(self, note: int):
+        self.cfg["keys"].pop(str(note), None)
+        self.save_and_refresh()
+
+    def save_and_refresh(self):
+        cfgmod.save(self.cfg)
+        self.pages[0].refresh()
+        self.pages[1].refresh()
+
+    def _show_banner(self, text: str):
+        self.banner_lbl.setText("⚠️  " + text)
+        self.banner.show()
+
+    # ------------------------------------------------------------- timers
+    def _fast_tick(self):
+        if not self.engine.audio_running:
+            self.engine.idle_tick()
+        self.out_meter.set_level(self.engine.out_level)
+        self.pages[1].tick()
+        self.tray_mute.setChecked(self.engine.voice.muted)
+
+    def _slow_tick(self):
+        connected = self.engine.ensure_midi()
+        self.midi_status.setText(
+            f"<span style='color:{style.OK if connected else style.MUTED}'>●</span>  FM-1 "
+            + ("conectado" if connected else "no detectado")
+        )
+        running = self.engine.audio_running
+        self.audio_status.setText(
+            f"<span style='color:{style.OK if running else style.ERR}'>●</span>  Audio "
+            + ("activo" if running else "detenido")
+        )
+        error = self.engine.audio_error or self.engine.midi_error
+        if error:
+            self._show_banner(error)
+        else:
+            self.banner.hide()
+        self.tray.setToolTip(
+            f"FM Soundpad — FM-1 {'✓' if connected else '✗'} · Audio {'✓' if running else '✗'}"
+        )
