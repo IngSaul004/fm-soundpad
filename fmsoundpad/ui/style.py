@@ -61,6 +61,10 @@ QFrame#addCard {{
 }}
 QFrame#addCard:hover {{ border-color: {ACCENT}; }}
 QFrame#panel {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 16px; }}
+QFrame#infoBanner {{ background: #1f1a3d; border: 1px solid {ACCENT}; border-radius: 12px; }}
+QProgressBar {{ background: {BORDER}; border: none; border-radius: 5px; height: 10px;
+               text-align: center; font-size: 10px; max-height: 10px; }}
+QProgressBar::chunk {{ background: {ACCENT_2}; border-radius: 5px; }}
 QFrame#banner {{ background: #3b1d1d; border: 1px solid {ERR}; border-radius: 12px; }}
 
 QLabel#keyBadge {{

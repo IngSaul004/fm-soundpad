@@ -151,3 +151,12 @@ def test_merge_keeps_new_defaults():
 
 def test_note_label():
     assert note_label(60) == "C4" and note_label(61) == "C#4"
+
+
+# ------------------------------------------------------------ actualizaciones
+def test_version_comparison_is_numeric_not_text():
+    from fmsoundpad.system import is_newer
+    assert is_newer("v0.10.0", "0.9.0")  # como texto, "0.10" < "0.9" (¡error clásico!)
+    assert is_newer("v0.1.12", "0.1.9")
+    assert not is_newer("v0.1.5", "0.1.5")
+    assert not is_newer("v0.1.4", "0.1.5")

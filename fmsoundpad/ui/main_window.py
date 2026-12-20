@@ -10,15 +10,17 @@ from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSlider, QStackedWidget,
-    QSystemTrayIcon, QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider,
+    QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
+from .. import __version__, system
 from .. import config as cfgmod
 from ..config import PRESET_ICONS, note_label
 from ..dispatcher import describe
 from . import style
 from .flow_layout import FlowLayout
+from .worker import Worker
 from .widgets import (
     AddCard, LearnDialog, LevelMeter, PadCard, PadEditDialog, PresetCard, flash,
 )
@@ -33,7 +35,12 @@ CONTROLS = [
 
 
 def make_icon() -> QIcon:
-    """Dibujamos el ícono con código: así no dependemos de un archivo de imagen."""
+    """Ícono de la app (fmsoundpad/assets/icon.png). Si faltara, lo dibujamos con código."""
+    from pathlib import Path
+
+    png = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
+    if png.exists():
+        return QIcon(str(png))
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -42,8 +49,7 @@ def make_icon() -> QIcon:
     p.setPen(Qt.NoPen)
     p.drawRoundedRect(4, 4, 56, 56, 14, 14)
     p.setPen(QColor("white"))
-    f = QFont("Segoe UI", 20, QFont.Bold)
-    p.setFont(f)
+    p.setFont(QFont("Segoe UI", 20, QFont.Bold))
     p.drawText(pm.rect(), Qt.AlignCenter, "FM")
     p.end()
     return QIcon(pm)
@@ -323,6 +329,40 @@ class SettingsPage(QWidget):
         self.start_min = QCheckBox("Iniciar minimizada en la bandeja")
         self.start_min.setChecked(self.win.cfg.get("start_minimized", False))
         lay.addWidget(self.start_min)
+        self.autostart = QCheckBox("Iniciar con Windows (en segundo plano)")
+        self.autostart.setChecked(system.get_autostart())
+        self.autostart.toggled.connect(self._set_autostart)
+        lay.addWidget(self.autostart)
+
+        # --- componentes: lo que la app puede descargar/instalar por ti
+        lay.addWidget(_lbl("COMPONENTES", "section"))
+        comp = QFrame()
+        comp.setObjectName("panel")
+        cl = QVBoxLayout(comp)
+        cl.setContentsMargins(16, 12, 16, 12)
+        r1 = QHBoxLayout()
+        self.cable_lbl = QLabel()
+        r1.addWidget(self.cable_lbl, 1)
+        self.cable_btn = QPushButton("Descargar e instalar")
+        self.cable_btn.setObjectName("primary")
+        self.cable_btn.clicked.connect(lambda: self.win.install_vbcable(self.cable_btn, self.cable_bar))
+        r1.addWidget(self.cable_btn)
+        cl.addLayout(r1)
+        self.cable_bar = QProgressBar()
+        self.cable_bar.hide()
+        cl.addWidget(self.cable_bar)
+        r2 = QHBoxLayout()
+        r2.addWidget(QLabel(f"FM Soundpad v{__version__}"), 1)
+        self.update_btn = QPushButton("Buscar actualizaciones")
+        self.update_btn.clicked.connect(lambda: self.win.check_updates(manual=True))
+        r2.addWidget(self.update_btn)
+        log_btn = QPushButton("Ver registro")
+        log_btn.setToolTip("Si algo falla, este archivo ayuda a encontrar el problema")
+        log_btn.clicked.connect(lambda: _open_path(system.log_path()))
+        r2.addWidget(log_btn)
+        cl.addLayout(r2)
+        lay.addWidget(comp)
+        self.refresh_components()
 
         row = QHBoxLayout()
         apply = QPushButton("Guardar y reiniciar audio")
@@ -414,12 +454,29 @@ class SettingsPage(QWidget):
         self.status.setText("✅ Audio funcionando." if ok else f"❌ {self.win.engine.audio_error}")
 
     def _open_folder(self):
-        path = str(cfgmod.config_dir())
-        os.makedirs(path, exist_ok=True)
-        if sys.platform == "win32":
-            os.startfile(path)  # noqa: S606 (abre el Explorador)
-        else:
-            subprocess.Popen(["xdg-open", path])
+        os.makedirs(cfgmod.config_dir(), exist_ok=True)
+        _open_path(cfgmod.config_dir())
+
+    def _set_autostart(self, on: bool):
+        try:
+            system.set_autostart(on)
+        except Exception as e:
+            self.status.setText(f"No pude cambiar el inicio con Windows: {e}")
+
+    def refresh_components(self):
+        ok = system.vbcable_installed()
+        self.cable_lbl.setText(
+            "VB-CABLE (cable de audio hacia OBS): " + ("✅ instalado" if ok else "❌ no instalado")
+        )
+        self.cable_btn.setVisible(not ok)
+
+
+def _open_path(path):
+    path = str(path)
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606 (abre el Explorador / el archivo)
+    else:
+        subprocess.Popen(["xdg-open", path])
 
 
 def _lbl(text, obj):
@@ -504,10 +561,30 @@ class MainWindow(QMainWindow):
         fix.clicked.connect(lambda: self.go(2))
         bl.addWidget(fix)
         self.banner.hide()
+        # Aviso de actualización (separado del de errores)
+        self.update_banner = QFrame()
+        self.update_banner.setObjectName("infoBanner")
+        ul = QHBoxLayout(self.update_banner)
+        ul.setContentsMargins(14, 8, 10, 8)
+        self.update_lbl = QLabel()
+        ul.addWidget(self.update_lbl, 1)
+        self.update_bar = QProgressBar()
+        self.update_bar.setMaximumWidth(160)
+        self.update_bar.hide()
+        ul.addWidget(self.update_bar)
+        self.update_go = QPushButton("Actualizar ahora")
+        self.update_go.setObjectName("primary")
+        self.update_go.clicked.connect(self._do_update)
+        ul.addWidget(self.update_go)
+        self.update_banner.hide()
+        self._update_info = None
+        self._pending_installer = None
+        self._workers = []  # guardamos referencias: si no, Python borra el hilo a medias
         wrap = QWidget()
         wl = QVBoxLayout(wrap)
         wl.setContentsMargins(24, 14, 24, 0)
         wl.addWidget(self.banner)
+        wl.addWidget(self.update_banner)
         right.addWidget(wrap)
         right.addWidget(self.stack, 1)
         h.addLayout(right, 1)
@@ -524,6 +601,10 @@ class MainWindow(QMainWindow):
         self.slow = QTimer(self, interval=2000, timeout=self._slow_tick)
         self.slow.start()
         self._slow_tick()
+        # Busca actualizaciones al abrir y luego cada 3 horas (la app puede pasar días abierta).
+        QTimer.singleShot(4000, self.check_updates)
+        self.updates_timer = QTimer(self, interval=3 * 60 * 60 * 1000, timeout=self.check_updates)
+        self.updates_timer.start()
 
     # ------------------------------------------------------------ bandeja
     def _build_tray(self):
@@ -575,6 +656,8 @@ class MainWindow(QMainWindow):
     def quit(self):
         self._quitting = True
         self.engine.shutdown()
+        if self._pending_installer:  # actualización descargada: se instala al salir
+            system.run_installer(self._pending_installer, reopen=False)
         self.tray.hide()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
@@ -629,6 +712,137 @@ class MainWindow(QMainWindow):
         cfgmod.save(self.cfg)
         self.pages[0].refresh()
         self.pages[1].refresh()
+
+    # ----------------------------------------------------- descargas
+    def _start(self, worker: Worker):
+        self._workers.append(worker)
+        worker.finished.connect(lambda: self._workers.remove(worker))
+        worker.start()
+
+    def install_vbcable(self, button: QPushButton | None = None, bar: QProgressBar | None = None):
+        if sys.platform != "win32":
+            QMessageBox.information(self, "VB-CABLE", "VB-CABLE solo se instala en Windows.")
+            return
+        if button:
+            button.setEnabled(False)
+            button.setText("Descargando…")
+        if bar:
+            bar.setValue(0)
+            bar.show()
+        w = Worker(system.download_vbcable, with_progress=True)
+        if bar:
+            w.progress.connect(lambda d, t: (bar.setMaximum(t or 0), bar.setValue(d)))
+
+        def ok(setup_path):
+            if bar:
+                bar.hide()
+            if button:
+                button.setEnabled(True)
+                button.setText("Descargar e instalar")
+            QMessageBox.information(
+                self, "Instalar VB-CABLE",
+                "Ahora Windows te pedirá permiso de administrador.\n\n"
+                "1. Acepta.\n2. Pulsa «Install Driver».\n3. REINICIA la PC (obligatorio para drivers de audio).",
+            )
+            if not system.run_as_admin(setup_path):
+                QMessageBox.warning(self, "VB-CABLE", "No se pudo abrir el instalador (¿cancelaste el permiso?).")
+
+        def fail(msg):
+            if bar:
+                bar.hide()
+            if button:
+                button.setEnabled(True)
+                button.setText("Reintentar")
+            r = QMessageBox.question(
+                self, "VB-CABLE", f"No pude descargarlo: {msg}\n\n¿Abrir la página oficial para bajarlo a mano?"
+            )
+            if r == QMessageBox.Yes:
+                system.open_url("https://vb-audio.com/Cable/")
+
+        w.done.connect(ok)
+        w.failed.connect(fail)
+        self._start(w)
+
+    def check_updates(self, manual: bool = False):
+        """Pregunta a GitHub; si hay versión nueva la DESCARGA en segundo plano."""
+        btn = self.pages[2].update_btn
+        btn.setEnabled(False)
+        w = Worker(system.check_update)
+
+        def ok(info):
+            btn.setEnabled(True)
+            if not info:
+                if manual:
+                    QMessageBox.information(self, "Actualizaciones", f"Ya tienes la última versión (v{__version__}).")
+                return
+            if self._update_info and self._update_info["version"] == info["version"]:
+                return  # ya la estamos bajando o ya está lista
+            self._update_info = info
+            if info.get("installer_url") and system.is_frozen():
+                self._download_update(info)
+            else:  # modo desarrollo (python): solo avisamos
+                self.update_lbl.setText(f"🎉  Nueva versión {info['version']} en GitHub")
+                self.update_go.setText("Ver en GitHub")
+                self.update_banner.show()
+
+        def fail(msg):
+            btn.setEnabled(True)
+            if manual:
+                QMessageBox.warning(self, "Actualizaciones", f"No pude revisar: {msg}")
+
+        w.done.connect(ok)
+        w.failed.connect(fail)
+        self._start(w)
+
+    def _download_update(self, info):
+        self.update_lbl.setText(f"⬇️  Descargando la versión {info['version']}…")
+        self.update_go.hide()
+        self.update_bar.show()
+        self.update_banner.show()
+        w = Worker(system.download_installer, info["installer_url"], info["version"], with_progress=True)
+        w.progress.connect(lambda d, t: (self.update_bar.setMaximum(t or 0), self.update_bar.setValue(d)))
+
+        def ready(path):
+            self._pending_installer = path
+            self.update_bar.hide()
+            self.update_lbl.setText(
+                f"✅  Versión {info['version']} lista. Se instalará al salir, o ahora mismo:"
+            )
+            self.update_go.setText("Reiniciar y actualizar")
+            self.update_go.show()
+            self.tray.showMessage(
+                "FM Soundpad", f"Actualización {info['version']} lista. Se aplicará al salir.", make_icon(), 4000
+            )
+
+        def fail(m):
+            self._update_info = None  # para reintentar en la próxima revisión
+            self.update_bar.hide()
+            self.update_lbl.setText(f"No pude descargar la actualización: {m}")
+
+        w.done.connect(ready)
+        w.failed.connect(fail)
+        self._start(w)
+
+    def _do_update(self):
+        if self._pending_installer:
+            system.run_installer(self._pending_installer, reopen=True)
+            self._pending_installer = None  # ya lo lanzamos: que quit() no lo repita
+            self.quit()
+        elif self._update_info:
+            system.open_url(self._update_info["page"])
+
+    def maybe_onboard(self):
+        """Primer arranque: si falta VB-CABLE, lo ofrecemos de inmediato."""
+        if sys.platform == "win32" and not system.vbcable_installed():
+            r = QMessageBox.question(
+                self, "Falta un componente",
+                "Para que OBS escuche tu voz con efectos se necesita VB-CABLE "
+                "(un cable de audio virtual, gratuito, de VB-Audio).\n\n¿Lo descargo e instalo ahora?",
+            )
+            if r == QMessageBox.Yes:
+                self.go(2)
+                page = self.pages[2]
+                self.install_vbcable(page.cable_btn, page.cable_bar)
 
     def _show_banner(self, text: str):
         self.banner_lbl.setText("⚠️  " + text)

@@ -13,15 +13,16 @@ Micrófono ───▶   (efectos)
 
 ---
 
-## Instalación (Windows, una sola vez)
+## Instalación
 
-1. **Python 3.12** → https://www.python.org/downloads/release/python-3128/
-   Marca ✅ *"Add python.exe to PATH"*. **No uses 3.13**: la librería MIDI aún no tiene instalador para esa versión.
-2. **VB-CABLE** (cable de audio virtual, gratis) → https://vb-audio.com/Cable/
-   Instálalo como administrador y **reinicia la PC**.
-3. Descarga este repositorio (botón verde **Code → Download ZIP**, o `git clone`).
-4. Doble clic en **`instalar.bat`**.
-5. Doble clic en **`iniciar.bat`**. ¡Listo!
+1. Ve a **[Releases](https://github.com/IngSaul004/fm-soundpad/releases/latest)** y descarga **`FM-Soundpad-Setup.exe`**.
+2. Ábrelo y sigue los pasos. No pide permisos de administrador.
+   > Windows puede mostrar «Windows protegió su PC» porque la app no tiene firma digital (cuesta dinero). Pulsa **Más información → Ejecutar de todas formas**.
+3. Al abrir la app por primera vez te ofrecerá **descargar e instalar VB-CABLE** (el cable de audio virtual hacia OBS). Acepta, pulsa «Install Driver» y **reinicia la PC**.
+
+**Actualizaciones:** la app revisa GitHub al abrir y cada 3 horas. Si hay versión nueva, la descarga sola en segundo plano y la instala cuando sales (o al pulsar «Reiniciar y actualizar»). Nunca se reinicia sola a media transmisión.
+
+¿Sin instalar? Descarga `FM-Soundpad-Portable.zip`, descomprímelo y abre `FM Soundpad.exe`.
 
 ## Configurar OBS (una sola vez)
 
@@ -60,12 +61,19 @@ Tu configuración se guarda en `%APPDATA%\fm-soundpad\config.json`.
 - [x] Soundpad con las teclas del FM-1 (con «MIDI learn»)
 - [x] Efectos de voz en tiempo real hacia OBS
 - [x] Bandeja del sistema / segundo plano
-- [ ] Ejecutable `.exe` (sin instalar Python)
+- [x] Instalador `.exe` (sin Python) publicado automáticamente por GitHub Actions
+- [x] Actualización automática desde GitHub Releases
+- [x] Instala VB-CABLE desde la app
+- [x] Iniciar con Windows
 - [ ] Perillas del FM-1: con el firmware de fábrica **no envían MIDI** a la PC. Se necesita firmware propio.
 - [ ] Cargar firmware al FM-1 desde la app (el actualizador oficial `fm1_open` es código abierto)
 - [ ] Investigar si el FM-1 puede procesar la voz él mismo (audio USB de ida y vuelta)
 
 ## Para desarrolladores
+
+**Cómo se publica una versión:** todo cambio que entra a `main` dispara `.github/workflows/build.yml`, que en una PC Windows de GitHub corre las pruebas, compila con PyInstaller, ejecuta `--selftest` sobre el `.exe` ya compilado, arma el instalador con Inno Setup y publica `v0.1.N` en Releases. Las apps instaladas la detectan solas.
+
+Correr desde el código (Python 3.12): `instalar.bat` y luego `iniciar.bat`.
 
 ```
 fmsoundpad/

@@ -2,6 +2,8 @@
     python -m fmsoundpad            abre la app
     python -m fmsoundpad monitor    muestra en vivo todo lo que manda el FM-1 (diagnóstico)
     python -m fmsoundpad devices    lista puertos MIDI y dispositivos de audio
+    python -m fmsoundpad --minimized   abre directo en la bandeja (lo usa "Iniciar con Windows")
+    python -m fmsoundpad --selftest    verifica que todo cargue (lo usa GitHub al compilar)
 """
 
 from __future__ import annotations
@@ -49,13 +51,18 @@ def cmd_devices() -> int:
 def main() -> int:
     p = argparse.ArgumentParser(prog="fmsoundpad")
     p.add_argument("command", nargs="?", default="gui", choices=["gui", "monitor", "devices"])
+    p.add_argument("--minimized", action="store_true")
+    p.add_argument("--selftest", nargs="?", const="", metavar="REPORTE")
     args = p.parse_args()
+    if args.selftest is not None:
+        from .app import selftest
+        return selftest(args.selftest or None)
     if args.command == "monitor":
         return cmd_monitor()
     if args.command == "devices":
         return cmd_devices()
     from .app import run_gui
-    return run_gui()
+    return run_gui(minimized=args.minimized)
 
 
 if __name__ == "__main__":
