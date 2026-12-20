@@ -160,3 +160,23 @@ def test_version_comparison_is_numeric_not_text():
     assert is_newer("v0.1.12", "0.1.9")
     assert not is_newer("v0.1.5", "0.1.5")
     assert not is_newer("v0.1.4", "0.1.5")
+
+
+# ------------------------------------------------------------- puerto MIDI
+from fmsoundpad.engine import pick_midi_port
+
+
+def test_pick_port_by_firmware_name():
+    assert pick_midi_port(["Microsoft GS Wavetable Synth", "Felucca 1"]) == "Felucca 1"
+    assert pick_midi_port(["FM-1 0"]) == "FM-1 0"
+
+
+def test_pick_port_user_choice_wins_and_old_default_falls_back():
+    ports = ["Felucca 1", "Akai MPK 2"]
+    assert pick_midi_port(ports, "akai") == "Akai MPK 2"
+    assert pick_midi_port(ports, "FM-1") == "Felucca 1"  # config vieja: igual lo encuentra
+
+
+def test_pick_single_unknown_keyboard_but_not_ambiguous():
+    assert pick_midi_port(["Microsoft GS Wavetable Synth", "Raro 3"]) == "Raro 3"
+    assert pick_midi_port(["Raro 3", "Otro 4"]) is None

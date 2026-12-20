@@ -9,7 +9,7 @@ import sys
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
     QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider,
     QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
@@ -301,7 +301,8 @@ class SettingsPage(QWidget):
         self.block = QComboBox()
         for b in (256, 512, 1024):
             self.block.addItem(f"{b} muestras (~{b / 48:.0f} ms)", b)
-        self.midi = QLineEdit()
+        self.midi = QComboBox()
+        self.midi.setEditable(True)  # puedes elegir de la lista o escribir parte del nombre
         self.api.currentTextChanged.connect(self._fill_devices)
 
         def field(label, widget, hint=None):
@@ -310,9 +311,20 @@ class SettingsPage(QWidget):
             if hint:
                 lay.addWidget(_lbl(hint, "hint"))
 
-        field("FM-1 (NOMBRE DEL PUERTO MIDI)", self.midi,
-              "Basta con una parte del nombre. Puertos detectados: …")
+        field("TECLADO MIDI", self.midi,
+              "«Automático» encuentra el FM-1 con cualquier firmware (fábrica, Felucca…).")
         self.midi_hint = lay.itemAt(lay.count() - 1).widget()
+        mon = QFrame()
+        mon.setObjectName("panel")
+        ml = QVBoxLayout(mon)
+        ml.setContentsMargins(14, 10, 14, 10)
+        ml.addWidget(_lbl("Monitor MIDI — toca teclas o gira perillas para ver qué manda tu teclado", "hint"))
+        self.monitor = QLabel("(esperando mensajes…)")
+        self.monitor.setStyleSheet("font-family: Consolas, monospace; font-size: 12px;")
+        self.monitor.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.monitor.setMinimumHeight(60)
+        ml.addWidget(self.monitor)
+        lay.addWidget(mon)
         field("SISTEMA DE AUDIO", self.api,
               "MME funciona en todas las PC. 'Windows WASAPI' tiene menos retraso (pruébalo cuando todo funcione).")
         field("MICRÓFONO", self.inp)
@@ -402,7 +414,6 @@ class SettingsPage(QWidget):
 
     def load(self):
         a = self.win.cfg["audio"]
-        self.midi.setText(self.win.cfg["midi_port"])
         self.block.setCurrentIndex(max(0, self.block.findData(a.get("blocksize", 512))))
         from .. import engine as eng
         try:
@@ -416,13 +427,19 @@ class SettingsPage(QWidget):
         self.api.setCurrentText(a["host_api"])
         self.api.blockSignals(False)
         self._fill_devices()
+        self.midi.clear()
+        self.midi.addItem("Automático", "")
         try:
-            ports = eng.list_midi_inputs()
-            self.midi_hint.setText(
-                "Basta con una parte del nombre. Puertos detectados: " + (", ".join(ports) or "ninguno")
-            )
-        except Exception:
-            pass
+            for port in eng.list_midi_inputs():
+                self.midi.addItem(port, port)
+        except Exception as e:
+            self.midi_hint.setText(f"No pude listar los puertos MIDI: {e}")
+        current = self.win.cfg.get("midi_port", "")
+        idx = self.midi.findData(current) if current else 0
+        if idx >= 0:
+            self.midi.setCurrentIndex(idx)
+        else:
+            self.midi.setEditText(current)
 
     def _fill_devices(self):
         from .. import engine as eng
@@ -441,7 +458,9 @@ class SettingsPage(QWidget):
 
     def apply(self):
         c = self.win.cfg
-        c["midi_port"] = self.midi.text().strip() or "FM-1"
+        text = self.midi.currentText().strip()
+        c["midi_port"] = "" if text == "Automático" else (self.midi.currentData() or text)
+        self.win.engine.reconnect_midi()  # aplica el cambio de puerto de inmediato
         c["audio"].update(
             host_api=self.api.currentText() or c["audio"]["host_api"],
             input=self.inp.currentData() or "",
@@ -462,6 +481,11 @@ class SettingsPage(QWidget):
             system.set_autostart(on)
         except Exception as e:
             self.status.setText(f"No pude cambiar el inicio con Windows: {e}")
+
+    def tick_monitor(self):
+        log = self.win.engine.midi_log
+        if log:
+            self.monitor.setText("\n".join(list(log)[-6:]))
 
     def refresh_components(self):
         ok = system.vbcable_installed()
@@ -854,6 +878,8 @@ class MainWindow(QMainWindow):
             self.engine.idle_tick()
         self.out_meter.set_level(self.engine.out_level)
         self.pages[1].tick()
+        if self.stack.currentIndex() == 2:
+            self.pages[2].tick_monitor()
         self.tray_mute.setChecked(self.engine.voice.muted)
 
     def _slow_tick(self):

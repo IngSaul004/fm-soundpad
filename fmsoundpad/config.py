@@ -48,7 +48,7 @@ PRESET_ICONS = {
 }
 
 DEFAULT_CONFIG: dict = {
-    "midi_port": "FM-1",  # basta con una parte del nombre
+    "midi_port": "",  # vacío = detectar solo (FM-1, Felucca, M-VAVE...)
     "audio": {
         "host_api": "MME",  # MME = el más compatible. Luego prueba "Windows WASAPI" (menos latencia)
         "input": "",  # vacío = micrófono predeterminado de Windows
