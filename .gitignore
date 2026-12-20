@@ -5,3 +5,6 @@ __pycache__/
 build/
 dist/
 *.spec
+# La receta nuestra SÍ se sube (los demás .spec son autogenerados).
+# Ojo: .gitignore no admite comentarios al final de una línea.
+!packaging/fmsoundpad.spec
