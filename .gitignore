@@ -5,3 +5,4 @@ __pycache__/
 build/
 dist/
 *.spec
+!packaging/fmsoundpad.spec  # la nuestra SÍ se sube (los demás .spec son autogenerados)
