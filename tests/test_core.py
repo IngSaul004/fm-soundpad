@@ -180,3 +180,53 @@ def test_pick_port_user_choice_wins_and_old_default_falls_back():
 def test_pick_single_unknown_keyboard_but_not_ambiguous():
     assert pick_midi_port(["Microsoft GS Wavetable Synth", "Raro 3"]) == "Raro 3"
     assert pick_midi_port(["Raro 3", "Otro 4"]) is None
+
+
+# --------------------------------------------------------------- monitoreo
+from fmsoundpad.monitor import RingBuffer
+
+
+def test_ring_buffer_wraps_around_and_keeps_order():
+    rb = RingBuffer(capacity=10, channels=1, max_latency=100)
+    out = np.zeros((4, 1), np.float32)
+    for start in range(0, 40, 4):  # escribir y leer varias vueltas
+        block = np.arange(start, start + 4, dtype=np.float32).reshape(-1, 1)
+        rb.write(block)
+        assert rb.read(out) == 4
+        assert np.array_equal(out[:, 0], block[:, 0])
+
+
+def test_ring_buffer_underrun_gives_silence():
+    rb = RingBuffer(capacity=16, channels=1)
+    rb.write(np.ones((2, 1), np.float32))
+    out = np.full((5, 1), 9, np.float32)
+    assert rb.read(out) == 2
+    assert np.array_equal(out[:, 0], [1, 1, 0, 0, 0])
+
+
+def test_ring_buffer_drops_old_audio_to_limit_latency():
+    rb = RingBuffer(capacity=1000, channels=1, max_latency=8)
+    rb.write(np.arange(20, dtype=np.float32).reshape(-1, 1))  # 20 pendientes > 8
+    out = np.zeros((2, 1), np.float32)
+    rb.read(out)
+    assert out[0, 0] == 16  # saltó a lo más reciente (20 - 8/2)
+    assert rb.available <= 8
+
+
+def test_engine_sends_same_mix_to_obs_and_headphones():
+    import copy
+    from fmsoundpad.config import DEFAULT_CONFIG
+    from fmsoundpad.engine import Engine
+
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg["monitor"].update(enabled=True, volume=0.5)
+    e = Engine(cfg)
+    e.monitor.enabled = True
+    e.monitor._stream = object()  # simulamos que los audífonos están abiertos
+    mic = np.full((BLOCK, 1), 0.2, np.float32)
+    to_obs = np.zeros((BLOCK, 2), np.float32)
+    e._callback(mic, to_obs, BLOCK, None, None)
+    to_phones = np.zeros((BLOCK, 2), np.float32)
+    e.monitor._callback(to_phones, BLOCK, None, None)
+    assert np.allclose(to_obs, 0.2)
+    assert np.allclose(to_phones, to_obs * 0.5)  # misma mezcla, con su propio volumen

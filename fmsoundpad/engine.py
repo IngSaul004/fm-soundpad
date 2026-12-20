@@ -18,6 +18,7 @@ import numpy as np
 from . import SAMPLE_RATE
 from .dispatcher import Dispatcher
 from .mixer import Mixer
+from .monitor import Monitor
 from .sounds import SoundBank
 from .voice import VoiceProcessor
 
@@ -109,6 +110,8 @@ class Engine:
         self.voice = VoiceProcessor(cfg["voice_presets"])
         self.sounds = SoundBank()
         self.dispatcher = Dispatcher(cfg, self.mixer, self.voice, self.sounds)
+        self.monitor = Monitor(int(cfg["audio"].get("blocksize", 512)))
+        self.monitor.volume = float(cfg["monitor"].get("volume", 0.8))
         self._stream = None
         self._midi = None
         self._midi_name: str | None = None
@@ -148,6 +151,31 @@ class Engine:
         )
         self._stream.start()
         self.audio_error = ""
+        self._start_monitor()
+
+    # --------------------------------------------------------------- monitoreo
+    def _start_monitor(self) -> None:
+        m = self.cfg["monitor"]
+        self.monitor.volume = float(m.get("volume", 0.8))
+        self.monitor.enabled = bool(m.get("enabled"))
+        if not self.monitor.enabled or self._stream is None:
+            self.monitor.stop()
+            return
+        try:
+            self.monitor.blocksize = int(self.cfg["audio"].get("blocksize", 512))
+            dev = find_audio_device(m.get("device", ""), "output", self.cfg["audio"]["host_api"])
+            self.monitor.start(dev)
+        except Exception as e:
+            self.monitor.stop()
+            self.audio_error = f"No pude abrir los audífonos para monitoreo: {e}"
+
+    def set_monitor(self, enabled: bool) -> None:
+        self.cfg["monitor"]["enabled"] = enabled
+        self._start_monitor()
+
+    def set_monitor_volume(self, volume: float) -> None:
+        self.cfg["monitor"]["volume"] = volume
+        self.monitor.volume = volume
 
     def idle_tick(self) -> None:
         """Con el audio detenido nadie aplica los comandos; lo hace la interfaz con esto."""
@@ -155,6 +183,7 @@ class Engine:
         self.mixer.discard_pending()
 
     def stop_audio(self) -> None:
+        self.monitor.stop()
         if self._stream is not None:
             self._stream.stop()
             self._stream.close()
@@ -171,6 +200,7 @@ class Engine:
         outdata[:, 1] = processed
         self.mixer.render(outdata, master_gain=float(self.cfg["soundpad_volume"]))
         np.clip(outdata, -1.0, 1.0, out=outdata)  # evita distorsión digital fea
+        self.monitor.push(outdata)  # copia para tus audífonos (si el monitoreo está activo)
         self.out_level = float(np.max(np.abs(outdata))) if frames else 0.0
 
     # ------------------------------------------------------------------- MIDI

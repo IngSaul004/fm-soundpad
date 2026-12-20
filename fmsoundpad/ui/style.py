@@ -43,6 +43,7 @@ QPushButton {{
 }}
 QPushButton:hover {{ background: {CARD_HOVER}; }}
 QPushButton:pressed {{ background: {BORDER}; }}
+QPushButton:checked {{ background: #241f40; border: 1px solid {ACCENT}; color: white; }}
 QPushButton#primary {{ background: {ACCENT}; border: none; color: white; font-weight: 600; }}
 QPushButton#primary:hover {{ background: #8f74ff; }}
 QPushButton#danger {{ background: transparent; border: 1px solid {ERR}; color: {ERR}; }}

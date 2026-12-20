@@ -174,19 +174,21 @@ class VoicePage(QWidget):
         # --- panel de control rápido
         panel = QFrame()
         panel.setObjectName("panel")
-        pl = QHBoxLayout(panel)
-        pl.setContentsMargins(18, 14, 18, 14)
-        pl.setSpacing(16)
+        outer_pl = QVBoxLayout(panel)
+        outer_pl.setContentsMargins(18, 14, 18, 14)
+        outer_pl.setSpacing(12)
+        # Fila 1: nivel del micrófono + tono
+        pl = QHBoxLayout()
+        pl.setSpacing(12)
         meter_box = QVBoxLayout()
         lbl = QLabel("Micrófono")
         lbl.setObjectName("muted")
         meter_box.addWidget(lbl)
         self.meter = LevelMeter()
-        self.meter.setMinimumWidth(220)
         meter_box.addWidget(self.meter)
         pl.addLayout(meter_box, 1)
         self.pitch_lbl = QLabel("Tono: —")
-        self.pitch_lbl.setMinimumWidth(90)
+        self.pitch_lbl.setMinimumWidth(80)
         pl.addWidget(self.pitch_lbl)
         down = QPushButton("−")
         down.setToolTip("Bajar tono")
@@ -196,15 +198,26 @@ class VoicePage(QWidget):
         up.clicked.connect(lambda: self._pitch(1))
         pl.addWidget(down)
         pl.addWidget(up)
+        outer_pl.addLayout(pl)
+        # Fila 2: interruptores
+        tl = QHBoxLayout()
+        tl.setSpacing(10)
         self.fx_btn = QPushButton("✨ Efectos activos")
         self.fx_btn.setCheckable(True)
         self.fx_btn.clicked.connect(self._toggle_fx)
-        pl.addWidget(self.fx_btn)
+        tl.addWidget(self.fx_btn)
+        self.listen_btn = QPushButton("🎧 Escucharme")
+        self.listen_btn.setCheckable(True)
+        self.listen_btn.setToolTip("Oír tu voz con efectos y los sonidos en tus audífonos")
+        self.listen_btn.clicked.connect(lambda on: self.win.set_monitor(on))
+        tl.addWidget(self.listen_btn)
+        tl.addStretch()
         self.mute_btn = QPushButton("🔇 Silenciar")
         self.mute_btn.setObjectName("danger")
         self.mute_btn.setCheckable(True)
         self.mute_btn.clicked.connect(self._toggle_mute)
-        pl.addWidget(self.mute_btn)
+        tl.addWidget(self.mute_btn)
+        outer_pl.addLayout(tl)
         lay.addWidget(panel)
 
         sec = QLabel("EFECTOS")
@@ -278,6 +291,9 @@ class VoicePage(QWidget):
         self.pitch_lbl.setText(f"Tono: {p:+g}" if p is not None else "Tono: —")
         self.fx_btn.setChecked(v.enabled)
         self.fx_btn.setText("✨ Efectos activos" if v.enabled else "✨ Voz limpia")
+        listening = self.win.cfg["monitor"]["enabled"]
+        self.listen_btn.setChecked(listening)
+        self.listen_btn.setText("🎧 Escuchándome" if listening else "🎧 Escucharme")
         self.mute_btn.setChecked(v.muted)
         self.mute_btn.setText("🔇 Silenciado" if v.muted else "🔇 Silenciar")
 
@@ -330,12 +346,16 @@ class SettingsPage(QWidget):
         field("MICRÓFONO", self.inp)
         field("SALIDA HACIA OBS", self.out,
               "Elige «CABLE Input» (VB-CABLE). En OBS agrega una «Captura de entrada de audio» con «CABLE Output».")
+        self.mon_dev = QComboBox()
+        field("AUDÍFONOS (PARA ESCUCHARTE)", self.mon_dev,
+              "Dónde oyes tu voz con efectos al activar «🎧 Escucharme». Usa audífonos: con bocinas se hace acople (pitido).")
         field("TAMAÑO DE BLOQUE", self.block,
               "Más chico = menos retraso, pero más carga. Si oyes cortes, súbelo.")
 
         lay.addWidget(_lbl("VOLÚMENES", "section"))
         self.vol_voice = self._slider(lay, "Voz", self.win.cfg["voice_volume"])
         self.vol_pad = self._slider(lay, "Soundpad", self.win.cfg["soundpad_volume"])
+        self.vol_mon = self._slider(lay, "Audífonos", self.win.cfg["monitor"]["volume"])
 
         lay.addWidget(_lbl("APLICACIÓN", "section"))
         self.start_min = QCheckBox("Iniciar minimizada en la bandeja")
@@ -404,8 +424,11 @@ class SettingsPage(QWidget):
         pct.setMinimumWidth(44)
         s.valueChanged.connect(lambda v: pct.setText(f"{v}%"))
         # Los volúmenes se aplican en vivo, sin reiniciar el audio.
-        key = "voice_volume" if label == "Voz" else "soundpad_volume"
-        s.valueChanged.connect(lambda v, k=key: self.win.cfg.__setitem__(k, v / 100))
+        if label == "Audífonos":
+            s.valueChanged.connect(lambda v: self.win.engine.set_monitor_volume(v / 100))
+        else:
+            key = "voice_volume" if label == "Voz" else "soundpad_volume"
+            s.valueChanged.connect(lambda v, k=key: self.win.cfg.__setitem__(k, v / 100))
         s.sliderReleased.connect(lambda: cfgmod.save(self.win.cfg))
         row.addWidget(s, 1)
         row.addWidget(pct)
@@ -445,7 +468,9 @@ class SettingsPage(QWidget):
         from .. import engine as eng
         a = self.win.cfg["audio"]
         api = self.api.currentText()
-        for combo, kind, current in ((self.inp, "input", a["input"]), (self.out, "output", a["output"])):
+        mon = self.win.cfg["monitor"].get("device", "")
+        for combo, kind, current in ((self.inp, "input", a["input"]), (self.out, "output", a["output"]),
+                                     (self.mon_dev, "output", mon)):
             combo.clear()
             combo.addItem("Predeterminado de Windows", "")
             try:
@@ -467,6 +492,7 @@ class SettingsPage(QWidget):
             output=self.out.currentData() or "",
             blocksize=self.block.currentData(),
         )
+        c["monitor"]["device"] = self.mon_dev.currentData() or ""
         c["start_minimized"] = self.start_min.isChecked()
         cfgmod.save(c)
         ok = self.win.start_audio()
@@ -639,6 +665,9 @@ class MainWindow(QMainWindow):
         self.tray_mute = QAction("Silenciar micrófono", menu, checkable=True)
         self.tray_mute.triggered.connect(lambda: self.engine.voice.toggle_mute())
         menu.addAction(self.tray_mute)
+        self.tray_listen = QAction("Escucharme (audífonos)", menu, checkable=True)
+        self.tray_listen.triggered.connect(self.set_monitor)
+        menu.addAction(self.tray_listen)
         menu.addAction("Detener sonidos", lambda: self.engine.mixer.stop_all())
         menu.addSeparator()
         menu.addAction("Salir", self.quit)
@@ -690,6 +719,19 @@ class MainWindow(QMainWindow):
     def go(self, index: int):
         self.stack.setCurrentIndex(index)
         self.nav_buttons[index].setChecked(True)
+
+    def set_monitor(self, on: bool):
+        if on and not self.cfg.get("monitor_warned"):
+            QMessageBox.information(
+                self, "Escucharte en vivo",
+                "🎧 Usa AUDÍFONOS.\n\nCon bocinas, el micrófono vuelve a captar tu voz y se forma "
+                "un acople (pitido fuerte). Elige tus audífonos en Ajustes → «Audífonos».",
+            )
+            self.cfg["monitor_warned"] = True
+        self.engine.set_monitor(on)
+        cfgmod.save(self.cfg)
+        if on and not self.engine.audio_running:
+            self._show_banner("El audio está detenido: revisa Ajustes para poder escucharte.")
 
     def start_audio(self) -> bool:
         try:
@@ -881,6 +923,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentIndex() == 2:
             self.pages[2].tick_monitor()
         self.tray_mute.setChecked(self.engine.voice.muted)
+        self.tray_listen.setChecked(self.cfg["monitor"]["enabled"])
 
     def _slow_tick(self):
         connected = self.engine.ensure_midi()

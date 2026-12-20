@@ -55,6 +55,8 @@ DEFAULT_CONFIG: dict = {
         "output": "CABLE Input",  # VB-CABLE: OBS lo escucha como "CABLE Output"
         "blocksize": 512,
     },
+    # Escucharte en vivo (voz con efectos + sonidos) en audífonos.
+    "monitor": {"enabled": False, "device": "", "volume": 0.8},
     "soundpad_volume": 0.8,
     "voice_volume": 1.0,
     "start_minimized": False,

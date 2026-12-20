@@ -28,7 +28,7 @@ Micrófono ───▶   (efectos)
 
 1. En OBS: **Fuentes → ＋ → Captura de entrada de audio** → dispositivo **«CABLE Output»**.
 2. **Silencia tu micrófono original** en el mezclador de OBS (si no, se oiría tu voz dos veces: normal y con efecto).
-3. Para escucharte tú mismo: en *Propiedades de audio avanzadas* pon «CABLE Output» en **Monitorear y emitir**.
+3. Para escucharte tú mismo usa el botón **🎧 Escucharme** de la app (pantalla Voz) y elige tus audífonos en Ajustes. Usa audífonos: con bocinas se forma un acople.
 
 ## Configurar el FM-1
 
