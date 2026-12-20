@@ -19,7 +19,7 @@ from .. import config as cfgmod
 from ..config import PRESET_ICONS, note_label
 from ..dispatcher import describe
 from . import style
-from .flow_layout import FlowLayout
+from .card_grid import CardGrid
 from .worker import Worker
 from .widgets import (
     AddCard, LearnDialog, LevelMeter, PadCard, PadEditDialog, PresetCard, flash,
@@ -102,25 +102,25 @@ class SoundpadPage(QWidget):
         head.addWidget(stop, 0, Qt.AlignTop)
         lay.addLayout(head)
 
-        inner = QWidget()
-        self.flow = FlowLayout(inner)
-        lay.addWidget(scroll(inner), 1)
+        self.grid = CardGrid(card_width=190)
+        lay.addWidget(scroll(self.grid), 1)
         self.refresh()
 
     def refresh(self):
-        self.flow.clear()
         self.cards = {}
+        cards = []
         keys = self.win.cfg["keys"]
         pads = sorted((int(k), b) for k, b in keys.items() if b.get("action") == "sound")
         for note, b in pads:
             card = PadCard(note, b)
             card.clicked.connect(lambda n=note: self.win.preview(n))
             card.rightClicked.connect(lambda pos, n=note: self._menu(n, pos))
-            self.flow.addWidget(card)
+            cards.append(card)
             self.cards[note] = card
         add = AddCard()
         add.clicked.connect(self._new_pad)
-        self.flow.addWidget(add)
+        cards.append(add)
+        self.grid.set_cards(cards)
 
     def _new_pad(self):
         d = LearnDialog(self.win.engine, "Nuevo pad", self)
@@ -223,9 +223,8 @@ class VoicePage(QWidget):
         sec = QLabel("EFECTOS")
         sec.setObjectName("section")
         lay.addWidget(sec)
-        presets_box = QWidget()
-        self.presets_flow = FlowLayout(presets_box)
-        lay.addWidget(presets_box)
+        self.presets_grid = CardGrid(card_width=170)
+        lay.addWidget(self.presets_grid)
 
         sec2 = QLabel("TECLAS DE CONTROL")
         sec2.setObjectName("section")
@@ -239,7 +238,6 @@ class VoicePage(QWidget):
 
     def refresh(self):
         keys = self.win.cfg["keys"]
-        self.presets_flow.clear()
         self.preset_cards = {}
         for name in self.win.engine.voice.preset_names:
             key = find_key(keys, {"action": "voice", "preset": name})
@@ -248,8 +246,8 @@ class VoicePage(QWidget):
             card.assignClicked.connect(
                 lambda n=name: self.win.assign_key({"action": "voice", "preset": n}, f"Efecto «{n}»")
             )
-            self.presets_flow.addWidget(card)
             self.preset_cards[name] = card
+        self.presets_grid.set_cards(list(self.preset_cards.values()))
 
         while self.controls_box.count():
             item = self.controls_box.takeAt(0)
